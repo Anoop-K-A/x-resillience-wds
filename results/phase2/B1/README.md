@@ -8,9 +8,8 @@ python scripts/phase2_b1_results.py
 
 ## Commit
 
-```text
-94b38e05b6eaf10b42edf7161cdce20f0189bf54
-```
+Module commit: 94b38e05b6eaf10b42edf7161cdce20f0189bf54. Results script and table added in:
+807843eeaab10636aaf9656b16110c5e63969506.
 
 ## Date
 
