@@ -27,6 +27,7 @@ class TankBalanceModel:
     calibration_r2: float
     flow_columns: tuple[str, ...]
     status_columns: tuple[str, ...]
+    lags: tuple[int, ...]
 
 
 def load_dataset(path: str | Path) -> pd.DataFrame:
@@ -42,30 +43,49 @@ def build_feature_matrix(
     df: pd.DataFrame,
     flow_columns: Sequence[str] | None = None,
     status_columns: Sequence[str] | None = None,
+    lags: Sequence[int] = (),
 ) -> np.ndarray:
-    """Build the probe's flow, status, hour-of-day, and intercept features."""
+    """Build flow, status, optional lag, hour-of-day, and intercept features."""
     if flow_columns is None:
         flow_columns = [column for column in df.columns if column.startswith("F_")]
     if status_columns is None:
         status_columns = [column for column in df.columns if column.startswith("S_")]
 
+    lag_values = tuple(lags)
+    if any(lag < 1 for lag in lag_values):
+        raise ValueError("Feature lags must be positive integers")
+
+    feature_blocks = [
+        df[list(flow_columns)].values,
+        df[list(status_columns)].values,
+    ]
+    for lag in lag_values:
+        feature_blocks.extend(
+            [
+                df[list(flow_columns)].shift(lag).values,
+                df[list(status_columns)].shift(lag).values,
+            ]
+        )
     hour_dummies = pd.get_dummies(df.index.hour).astype(float).values
-    return np.hstack(
+    feature_blocks.extend(
         [
-            df[list(flow_columns)].values,
-            df[list(status_columns)].values,
             hour_dummies,
             np.ones((len(df), 1)),
         ]
     )
+    return np.hstack(feature_blocks)
 
 
-def fit_tank_balance(dataset03: pd.DataFrame) -> dict[str, TankBalanceModel]:
+def fit_tank_balance(
+    dataset03: pd.DataFrame,
+    lags: Sequence[int] = (),
+) -> dict[str, TankBalanceModel]:
     """Fit the probe's per-tank ridge regressions and Dataset03 thresholds."""
     d3 = dataset03.round(2)
     flow_columns = tuple(column for column in d3.columns if column.startswith("F_"))
     status_columns = tuple(column for column in d3.columns if column.startswith("S_"))
-    x3 = build_feature_matrix(d3, flow_columns, status_columns)
+    lag_values = tuple(lags)
+    x3 = build_feature_matrix(d3, flow_columns, status_columns, lag_values)
 
     n = len(d3)
     train_slice = slice(1, int(0.8 * n))
@@ -76,6 +96,10 @@ def fit_tank_balance(dataset03: pd.DataFrame) -> dict[str, TankBalanceModel]:
         y3 = d3[f"L_{tank}"].diff().values
         train_x = x3[train_slice]
         train_y = y3[train_slice]
+        if lag_values:
+            valid_rows = np.isfinite(train_x).all(axis=1) & np.isfinite(train_y)
+            train_x = train_x[valid_rows]
+            train_y = train_y[valid_rows]
         weights = np.linalg.solve(
             train_x.T @ train_x + RIDGE_LAMBDA * np.eye(train_x.shape[1]),
             train_x.T @ train_y,
@@ -99,6 +123,7 @@ def fit_tank_balance(dataset03: pd.DataFrame) -> dict[str, TankBalanceModel]:
             calibration_r2=calibration_r2,
             flow_columns=flow_columns,
             status_columns=status_columns,
+            lags=lag_values,
         )
 
     return models
@@ -115,6 +140,7 @@ def predict_tank_alarms(
             df,
             model.flow_columns,
             model.status_columns,
+            model.lags,
         )
         residual = np.abs(
             df[f"L_{tank}"].diff().values - features @ model.weights
