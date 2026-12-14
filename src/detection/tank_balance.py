@@ -132,10 +132,23 @@ def fit_tank_balance(
 def predict_tank_alarms(
     df: pd.DataFrame,
     models: dict[str, TankBalanceModel],
+    *,
+    minimum_calibration_r2: float | None = None,
+    minimum_consecutive_hours: int = 1,
 ) -> pd.DataFrame:
-    """Return the probe's per-tank boolean residual alarms."""
+    """Return per-tank residual alarms, optionally gated and persisted."""
+    if minimum_consecutive_hours < 1:
+        raise ValueError("minimum_consecutive_hours must be at least 1")
+
     alarms = pd.DataFrame(index=df.index)
     for tank, model in models.items():
+        if (
+            minimum_calibration_r2 is not None
+            and not model.calibration_r2 >= minimum_calibration_r2
+        ):
+            alarms[tank] = False
+            continue
+
         features = build_feature_matrix(
             df,
             model.flow_columns,
@@ -146,7 +159,38 @@ def predict_tank_alarms(
             df[f"L_{tank}"].diff().values - features @ model.weights
         )
         alarms[tank] = np.nan_to_num(residual) > model.threshold
-    return alarms
+
+    if minimum_consecutive_hours == 1:
+        return alarms
+    if not isinstance(alarms.index, pd.DatetimeIndex):
+        raise ValueError(
+            "DatetimeIndex is required when minimum_consecutive_hours exceeds 1"
+        )
+
+    persisted = pd.DataFrame(False, index=alarms.index, columns=alarms.columns)
+    for tank in alarms.columns:
+        active = alarms[tank].to_numpy(dtype=bool)
+        retained = np.zeros(len(active), dtype=bool)
+        start = 0
+        while start < len(active):
+            if not active[start]:
+                start += 1
+                continue
+
+            end = start + 1
+            while (
+                end < len(active)
+                and active[end]
+                and alarms.index[end] - alarms.index[end - 1]
+                == pd.Timedelta(hours=1)
+            ):
+                end += 1
+            if end - start >= minimum_consecutive_hours:
+                retained[start:end] = True
+            start = end
+        persisted[tank] = retained
+
+    return persisted
 
 
 def main(repo_root: str | Path | None = None) -> None:

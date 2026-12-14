@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,9 +13,11 @@ sys.path.insert(0, str(ROOT_DIR))
 
 from src.detection.tank_balance import (
     TANKS,
+    TankBalanceModel,
     build_feature_matrix,
     fit_tank_balance,
     load_dataset,
+    predict_tank_alarms,
 )
 
 
@@ -105,6 +108,69 @@ def test_default_fit_matches_pre_lag_baseline_on_hand_made_frame():
         np.testing.assert_allclose(actual[tank].weights, expected[tank][0])
         assert actual[tank].threshold == pytest.approx(expected[tank][1])
         assert actual[tank].calibration_r2 == pytest.approx(expected[tank][2])
+
+
+def test_alarm_options_preserve_defaults_and_apply_gate_then_persistence():
+    index = pd.to_datetime(
+        [
+            "2016-01-01 00:00",
+            "2016-01-01 01:00",
+            "2016-01-01 02:00",
+            "2016-01-01 04:00",
+            "2016-01-01 05:00",
+            "2016-01-01 07:00",
+            "2016-01-01 08:00",
+            "2016-01-01 09:00",
+        ]
+    )
+    changes = np.array([0, 1, 1, 1, 0, 1, 0, 1], dtype=float)
+    frame = pd.DataFrame({"L_T1": np.cumsum(changes)}, index=index)
+    model = TankBalanceModel(
+        tank="T1",
+        weights=np.zeros(9),
+        threshold=0.5,
+        calibration_r2=0.5,
+        flow_columns=(),
+        status_columns=(),
+        lags=(),
+    )
+    models = {"T1": model}
+
+    default_alarms = predict_tank_alarms(frame, models)
+    assert default_alarms["T1"].tolist() == [
+        False,
+        True,
+        True,
+        True,
+        False,
+        True,
+        False,
+        True,
+    ]
+
+    gated_alarms = predict_tank_alarms(
+        frame,
+        models,
+        minimum_calibration_r2=0.6,
+    )
+    assert not gated_alarms["T1"].any()
+
+    persistent_alarms = predict_tank_alarms(
+        frame,
+        {"T1": replace(model, calibration_r2=0.9)},
+        minimum_calibration_r2=0.6,
+        minimum_consecutive_hours=2,
+    )
+    assert persistent_alarms["T1"].tolist() == [
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+    ]
 
 
 def test_locked_test_dataset_path_is_refused(tmp_path, monkeypatch):
